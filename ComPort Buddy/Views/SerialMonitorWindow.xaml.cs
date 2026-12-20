@@ -46,7 +46,8 @@ public partial class SerialMonitorWindow : Window
     private readonly List<string> _sendHistory = new();
     private int _historyIndex = -1;
 
-    private bool _yieldOnUnfocus = true;
+    // Keep Open by default: yielding on unfocus reopens the port on every refocus, which can reset DTR-reset boards
+    private bool _yieldOnUnfocus;
     private bool _manuallyPaused;
     private bool _yieldedForUploader;
     private bool _showTimestamps;
