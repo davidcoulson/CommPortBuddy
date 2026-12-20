@@ -17,6 +17,7 @@ namespace ComPortBuddy.Views;
 public partial class SerialMonitorWindow : Window
 {
     private const int MaxConsoleChars = 120_000;
+    private const int MaxPendingChars = 4_000_000;
 
     private static readonly int[] StandardBaudRates =
     [
@@ -38,6 +39,8 @@ public partial class SerialMonitorWindow : Window
     private readonly Action _onSessionStateChanged;
 
     private readonly ConcurrentQueue<string> _incomingChunks = new();
+    private long _pendingChars;
+    private int _droppedPendingData;
     private readonly DispatcherTimer _uiFlushTimer;
     private readonly DispatcherTimer _watchdogTimer;
     private readonly List<string> _sendHistory = new();
@@ -151,7 +154,11 @@ public partial class SerialMonitorWindow : Window
     {
         _uiFlushTimer.Start();
         _watchdogTimer.Start();
-        ConnectPort(logBanner: false);
+        // Activated can fire before Loaded and open the port already; reopening would toggle DTR and may reset the board
+        if (!_session.IsOpen)
+        {
+            ConnectPort(logBanner: false);
+        }
         SendInputBox.Focus();
     }
 
@@ -320,11 +327,23 @@ public partial class SerialMonitorWindow : Window
     {
         if (string.IsNullOrEmpty(text)) return;
         _incomingChunks.Enqueue(text);
+
+        // If the UI stalls, drop the oldest data instead of letting the queue grow without limit
+        if (Interlocked.Add(ref _pendingChars, text.Length) > MaxPendingChars)
+        {
+            while (Interlocked.Read(ref _pendingChars) > MaxPendingChars && _incomingChunks.TryDequeue(out var old))
+            {
+                Interlocked.Add(ref _pendingChars, -old.Length);
+            }
+            Interlocked.Exchange(ref _droppedPendingData, 1);
+        }
     }
 
     private void EnqueueSystemLine(string line)
     {
-        _incomingChunks.Enqueue($"{Environment.NewLine}{line}{Environment.NewLine}");
+        string text = $"{Environment.NewLine}{line}{Environment.NewLine}";
+        Interlocked.Add(ref _pendingChars, text.Length);
+        _incomingChunks.Enqueue(text);
     }
 
     private void FlushIncomingBufferToUi()
@@ -333,8 +352,13 @@ public partial class SerialMonitorWindow : Window
             return;
 
         var rawBuilder = new StringBuilder();
+        if (Interlocked.Exchange(ref _droppedPendingData, 0) == 1)
+        {
+            rawBuilder.Append($"{Environment.NewLine}--- Some output was dropped: the window could not keep up ---{Environment.NewLine}");
+        }
         while (_incomingChunks.TryDequeue(out var chunk))
         {
+            Interlocked.Add(ref _pendingChars, -chunk.Length);
             rawBuilder.Append(chunk);
         }
 
