@@ -112,9 +112,21 @@ public partial class SerialMonitorWindow : Window
         Title = $"{_portName} — {newTitle} (ComPort Buddy)";
     }
 
+    // Arduino boards whose USB port is an ATmega8U2/16U2 bridge: DTR is wired to the auto-reset circuit,
+    // so asserting it on open resets the board (Uno, Mega 2560, Mega ADK, Due programming port).
+    // shortcut: known PIDs from Arduino's boards.txt only; add new bridge boards here as they appear.
+    private static readonly HashSet<string> ArduinoUsbBridgeVidPids = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "2341:0001", "2341:0043", "2341:0243", // Uno
+        "2341:0010", "2341:0042", "2341:0210", "2341:0242", // Mega 2560
+        "2341:003F", "2341:0044", // Mega ADK
+        "2341:003D", // Due programming port
+    };
+
     private static bool IsNativeUsbCdcVid(string vidPid)
     {
         if (string.IsNullOrWhiteSpace(vidPid)) return false;
+        if (ArduinoUsbBridgeVidPids.Contains(vidPid)) return false;
         return vidPid.StartsWith("303A:", StringComparison.OrdinalIgnoreCase) || // Espressif native USB
                vidPid.StartsWith("2E8A:", StringComparison.OrdinalIgnoreCase) || // Raspberry Pi RP2040/RP2350
                vidPid.StartsWith("2341:", StringComparison.OrdinalIgnoreCase) || // Arduino native USB
