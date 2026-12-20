@@ -674,6 +674,10 @@ public partial class SerialMonitorWindow : Window
             _historyIndex = -1;
             SendInputBox.Clear();
         }
+        else
+        {
+            EnqueueSystemLine($"--- Send to {_portName} failed or timed out ---");
+        }
     }
 
     #endregion

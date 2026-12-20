@@ -133,7 +133,13 @@ public sealed class SerialPortSession : IDisposable
                 WriteTotalTimeoutMultiplier = 10,
                 WriteTotalTimeoutConstant = 250
             };
-            SetCommTimeouts(h, ref timeouts);
+            if (!SetCommTimeouts(h, ref timeouts))
+            {
+                int err = Marshal.GetLastWin32Error();
+                CloseHandle(h);
+                errorMessage = $"SetCommTimeouts failed (Win32 error {err}).";
+                return false;
+            }
 
             PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
 
@@ -150,8 +156,10 @@ public sealed class SerialPortSession : IDisposable
                 OwnedOpenPorts.Add(PortName);
             }
 
-            _readCts = new CancellationTokenSource();
-            _readTask = Task.Run(() => ReadLoop(_readCts.Token));
+            // Capture the token now: Close() can null _readCts before the task starts
+            var cts = new CancellationTokenSource();
+            _readCts = cts;
+            _readTask = Task.Run(() => ReadLoop(cts.Token));
 
             errorMessage = null;
             return true;
@@ -169,8 +177,8 @@ public sealed class SerialPortSession : IDisposable
         lock (_handleLock)
         {
             if (!IsOpen) return;
-            EscapeCommFunction(_handle, enabled ? SETDTR : CLRDTR);
-            DtrEnabled = enabled;
+            if (EscapeCommFunction(_handle, enabled ? SETDTR : CLRDTR))
+                DtrEnabled = enabled;
         }
     }
 
@@ -179,8 +187,8 @@ public sealed class SerialPortSession : IDisposable
         lock (_handleLock)
         {
             if (!IsOpen) return;
-            EscapeCommFunction(_handle, enabled ? SETRTS : CLRRTS);
-            RtsEnabled = enabled;
+            if (EscapeCommFunction(_handle, enabled ? SETRTS : CLRRTS))
+                RtsEnabled = enabled;
         }
     }
 
@@ -211,7 +219,9 @@ public sealed class SerialPortSession : IDisposable
         lock (_handleLock)
         {
             if (!IsOpen) return false;
-            return WriteFile(_handle, bytes, (uint)bytes.Length, out _, IntPtr.Zero);
+            // A write timeout returns success with fewer bytes written
+            return WriteFile(_handle, bytes, (uint)bytes.Length, out uint written, IntPtr.Zero)
+                   && written == bytes.Length;
         }
     }
 
@@ -219,7 +229,8 @@ public sealed class SerialPortSession : IDisposable
     {
         var buffer = new byte[4096];
         var decoder = Encoding.UTF8.GetDecoder();
-        var charBuffer = new char[4096];
+        // Room for bytes carried over from a multi-byte character split across reads
+        var charBuffer = new char[Encoding.UTF8.GetMaxCharCount(buffer.Length + 4)];
 
         while (!token.IsCancellationRequested)
         {
@@ -270,29 +281,35 @@ public sealed class SerialPortSession : IDisposable
             _handle = new IntPtr(-1);
         }
 
-        if (hToClose != new IntPtr(-1) && hToClose != IntPtr.Zero)
+        bool hasHandle = hToClose != new IntPtr(-1) && hToClose != IntPtr.Zero;
+        if (hasHandle)
         {
             PurgeComm(hToClose, PURGE_RXABORT | PURGE_TXABORT);
-            CloseHandle(hToClose);
         }
 
-        lock (ActivePortsLock)
-        {
-            OwnedOpenPorts.Remove(PortName);
-        }
-
+        // Let the reader leave ReadFile before the handle is closed, so it never reads a closed (or reused) handle
         var task = _readTask;
         _readTask = null;
         if (waitForReader && task is not null && Task.CurrentId != task.Id)
         {
             try
             {
-                task.Wait(150);
+                task.Wait(500);
             }
             catch
             {
                 // Ignore cancellation exceptions
             }
+        }
+
+        if (hasHandle)
+        {
+            CloseHandle(hToClose);
+        }
+
+        lock (ActivePortsLock)
+        {
+            OwnedOpenPorts.Remove(PortName);
         }
 
         cts?.Dispose();
